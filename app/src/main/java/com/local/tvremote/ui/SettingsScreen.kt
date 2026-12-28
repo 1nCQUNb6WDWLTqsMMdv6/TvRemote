@@ -69,6 +69,7 @@ fun SettingsScreen(
     var lgUseSecure by remember(settings) { mutableStateOf(settings.lgUseSecureSocket) }
 
     var tclIp by remember(settings) { mutableStateOf(settings.tclIp) }
+    var tclGetflixIp by remember(settings) { mutableStateOf(settings.tclGetflixIp) }
     var tclMac by remember(settings) { mutableStateOf(settings.tclMac) }
     var pinCode by remember { mutableStateOf("") }
 
@@ -86,6 +87,7 @@ fun SettingsScreen(
         lgClientKey = lgClientKey.trim(),
         lgUseSecureSocket = lgUseSecure,
         tclIp = tclIp.trim(),
+        tclGetflixIp = tclGetflixIp.trim(),
         tclMac = tclMac.trim(),
         getflixGatewayIp = getflixGateway.trim(),
         requireConfirmOnGetflixApps = requireConfirm,
@@ -144,7 +146,7 @@ fun SettingsScreen(
                 value = lgIp,
                 onValueChange = { lgIp = it },
                 label = "LG TV IP Address",
-                placeholder = "e.g. 192.168.1.50"
+                placeholder = "e.g. 192.168.0.50"
             )
 
             DarkTextField(
@@ -237,8 +239,15 @@ fun SettingsScreen(
             DarkTextField(
                 value = tclIp,
                 onValueChange = { tclIp = it },
-                label = "TCL TV IP Address",
-                placeholder = "e.g. 192.168.1.51"
+                label = "TCL IP — Standard Router",
+                placeholder = "e.g. 192.168.0.51"
+            )
+
+            DarkTextField(
+                value = tclGetflixIp,
+                onValueChange = { tclGetflixIp = it },
+                label = "TCL IP — Getflix Router (auto-switches)",
+                placeholder = "e.g. 192.168.1.50"
             )
 
             DarkTextField(
@@ -249,7 +258,19 @@ fun SettingsScreen(
             )
 
             Button(
-                onClick = { onStartTclPairing(tclIp.trim()) },
+                onClick = {
+                    val gw = detectCurrentWifiGateway(context)
+                    val targetIp = if (
+                        tclGetflixIp.isNotBlank() &&
+                        getflixGateway.isNotBlank() &&
+                        gw == getflixGateway.trim()
+                    ) {
+                        tclGetflixIp
+                    } else {
+                        tclIp
+                    }
+                    onStartTclPairing(targetIp.trim())
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -330,8 +351,8 @@ fun SettingsScreen(
             DarkTextField(
                 value = getflixGateway,
                 onValueChange = { getflixGateway = it },
-                label = "Getflix Router Gateway IP (optional)",
-                placeholder = "e.g. 192.168.8.1"
+                label = "Getflix Router Gateway IP",
+                placeholder = "e.g. 192.168.1.1"
             )
 
             OutlinedButton(
