@@ -1,6 +1,9 @@
 package com.local.tvremote
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
@@ -29,6 +32,7 @@ import com.local.tvremote.ui.checkWifiGateway
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -41,6 +45,7 @@ class MainActivity : ComponentActivity() {
     private val showSettingsFlow = MutableStateFlow(false)
     private val gatewayStatusFlow = MutableStateFlow<GatewayStatus>(GatewayStatus.Unconfigured)
     private val lgAppsFlow = MutableStateFlow<List<InstalledTvApp>>(emptyList())
+    private var lastAutoConnectAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,7 +70,6 @@ class MainActivity : ComponentActivity() {
         settingsFlow.value = loadSettings()
         targetFlow.value = loadLastTarget()
         refreshGatewayStatus()
-        connectActiveTv()
 
         setContent {
             val settings by settingsFlow.collectAsState()
@@ -116,11 +120,6 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onStartTclPairing = { ip ->
-                            if (ip.isNotBlank() && ip != settingsFlow.value.tclIp) {
-                                val updated = settingsFlow.value.copy(tclIp = ip)
-                                settingsFlow.value = updated
-                                saveSettings(updated)
-                            }
                             tclClient.startPairing(ip)
                         },
                         onSubmitTclPin = { pin ->
@@ -224,6 +223,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshGatewayStatus()
+        if (!showSettingsFlow.value && !tclClient.awaitingPin.value) {
+            val now = System.currentTimeMillis()
+            if (now - lastAutoConnectAt > 1500L) {
+                connectActiveTv()
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -257,6 +262,12 @@ class MainActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
+    private fun activeTclIp(): String {
+        val s = settingsFlow.value
+        val onGetflix = gatewayStatusFlow.value is GatewayStatus.Matched
+        return if (onGetflix && s.tclGetflixIp.isNotBlank()) s.tclGetflixIp else s.tclIp
+    }
+
     private fun volumeUpActiveTv() {
         if (targetFlow.value == TvTarget.LG) lgClient.volumeUp()
         else tclClient.sendKey(AndroidTvClient.KEY_VOL_UP)
@@ -268,6 +279,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun connectActiveTv() {
+        lastAutoConnectAt = System.currentTimeMillis()
         val s = settingsFlow.value
         when (targetFlow.value) {
             TvTarget.LG -> {
@@ -276,22 +288,38 @@ class MainActivity : ComponentActivity() {
             }
             TvTarget.TCL -> {
                 lgClient.disconnect()
-                tclClient.connect(s.tclIp)
+                tclClient.connect(activeTclIp())
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun findWifiNetwork(): Network? {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        return cm.allNetworks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null &&
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         }
     }
 
     private fun sendWakeForActiveTv() {
         val s = settingsFlow.value
-        val mac = if (targetFlow.value == TvTarget.LG) s.lgMac else s.tclMac
+        val isLg = targetFlow.value == TvTarget.LG
+        val mac = if (isLg) s.lgMac else s.tclMac
+        val ip = if (isLg) s.lgIp else activeTclIp()
         if (mac.isBlank()) {
             Toast.makeText(this, "Add the TV's MAC address in Settings to use Wake TV", Toast.LENGTH_SHORT).show()
             return
         }
+        val wifiNet = findWifiNetwork()
         lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { LgWebOsClient.sendWakeOnLan(mac) }
+            val result = LgWebOsClient.sendWakeOnLan(mac, ip, wifiNet)
+            withContext(Dispatchers.Main) {
+                Toast.makeText(this@MainActivity, result, Toast.LENGTH_LONG).show()
+            }
         }
-        Toast.makeText(this, "Wake signal sent", Toast.LENGTH_SHORT).show()
     }
 
     private fun launchAppOnActiveTv(shortcut: AppShortcut) {
@@ -329,6 +357,7 @@ class MainActivity : ComponentActivity() {
             lgClientKey = p.getString("lg_key", "") ?: "",
             lgUseSecureSocket = p.getBoolean("lg_secure", true),
             tclIp = p.getString("tcl_ip", "") ?: "",
+            tclGetflixIp = p.getString("tcl_getflix_ip", "") ?: "",
             tclMac = p.getString("tcl_mac", "") ?: "",
             getflixGatewayIp = p.getString("getflix_gw", "") ?: "",
             requireConfirmOnGetflixApps = p.getBoolean("getflix_confirm", true),
@@ -343,6 +372,7 @@ class MainActivity : ComponentActivity() {
             .putString("lg_key", s.lgClientKey)
             .putBoolean("lg_secure", s.lgUseSecureSocket)
             .putString("tcl_ip", s.tclIp)
+            .putString("tcl_getflix_ip", s.tclGetflixIp)
             .putString("tcl_mac", s.tclMac)
             .putString("getflix_gw", s.getflixGatewayIp)
             .putBoolean("getflix_confirm", s.requireConfirmOnGetflixApps)
