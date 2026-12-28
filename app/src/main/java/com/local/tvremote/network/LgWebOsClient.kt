@@ -2,6 +2,7 @@ package com.local.tvremote.network
 
 import android.net.Network
 import com.local.tvremote.model.InstalledTvApp
+import com.local.tvremote.model.LgInput
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
@@ -24,20 +25,28 @@ import javax.net.ssl.X509TrustManager
 
 class LgWebOsClient(
     private val onClientKeyReceived: (String) -> Unit,
-    private val onInstalledApps: (List<InstalledTvApp>) -> Unit
+    private val onInstalledApps: (List<InstalledTvApp>) -> Unit,
+    private val onExternalInputs: (List<LgInput>) -> Unit = {}
 ) {
     private val _status = MutableStateFlow("Disconnected")
     val status: StateFlow<String> = _status
 
-    private val client: OkHttpClient = buildLocalLanClient()
+    private val baseClient: OkHttpClient = buildLocalLanClient()
+    private var activeClient: OkHttpClient = baseClient
     private var mainSocket: WebSocket? = null
     private var pointerSocket: WebSocket? = null
     private val nextId = AtomicInteger(1)
     private var appsRequestId: String? = null
+    private var inputsRequestId: String? = null
     private var pointerRequestId: String? = null
     private var currentKey: String = ""
 
-    fun connect(ip: String, savedClientKey: String, useSecure: Boolean = true) {
+    fun connect(
+        ip: String,
+        savedClientKey: String,
+        useSecure: Boolean = true,
+        wifiNetwork: Network? = null
+    ) {
         disconnect()
         val host = ip.trim()
         if (host.isEmpty()) {
@@ -45,11 +54,18 @@ class LgWebOsClient(
             return
         }
         currentKey = savedClientKey
+        activeClient = if (wifiNetwork != null) {
+            baseClient.newBuilder()
+                .socketFactory(wifiNetwork.socketFactory)
+                .build()
+        } else {
+            baseClient
+        }
         val url = if (useSecure) "wss://$host:3001" else "ws://$host:3000"
         _status.value = "Connecting to $host..."
 
         val request = Request.Builder().url(url).build()
-        mainSocket = client.newWebSocket(request, object : WebSocketListener() {
+        mainSocket = activeClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (webSocket !== mainSocket) return
                 _status.value = "Approve prompt on LG TV..."
@@ -92,7 +108,9 @@ class LgWebOsClient(
                 "CONTROL_INPUT_TEXT",
                 "CONTROL_INPUT_MEDIA_PLAYBACK",
                 "CONTROL_MOUSE_AND_KEYBOARD",
-                "READ_INSTALLED_APPS"
+                "READ_INSTALLED_APPS",
+                "READ_INPUT_DEVICE_LIST",
+                "CONTROL_INPUT_TV"
             )
         )
         val manifest = JSONObject()
@@ -157,6 +175,21 @@ class LgWebOsClient(
                         }
                     }.sortedBy { it.title.lowercase() }
                     onInstalledApps(apps)
+                } else if (id == inputsRequestId) {
+                    val arr = payload?.optJSONArray("devices")
+                    val inputs = buildList {
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                val inputId = obj.optString("id")
+                                val rawLabel = obj.optString("label").trim()
+                                val label = if (rawLabel.isNotEmpty()) rawLabel else inputId
+                                val connected = obj.optBoolean("connected", false)
+                                if (inputId.isNotEmpty()) add(LgInput(inputId, label, connected))
+                            }
+                        }
+                    }
+                    onExternalInputs(inputs)
                 }
             }
 
@@ -170,7 +203,7 @@ class LgWebOsClient(
     private fun openPointerSocket(url: String) {
         pointerSocket?.close(1000, "Reconnect")
         val req = Request.Builder().url(url).build()
-        pointerSocket = client.newWebSocket(req, object : WebSocketListener() {})
+        pointerSocket = activeClient.newWebSocket(req, object : WebSocketListener() {})
     }
 
     fun sendButton(name: String) {
@@ -201,6 +234,14 @@ class LgWebOsClient(
 
     fun scanInstalledApps() {
         appsRequestId = sendRequest("ssap://com.webos.applicationManager/listLaunchPoints")
+    }
+
+    fun fetchExternalInputs() {
+        inputsRequestId = sendRequest("ssap://tv/getExternalInputList")
+    }
+
+    fun switchInput(inputId: String) {
+        sendRequest("ssap://tv/switchInput", JSONObject().put("inputId", inputId))
     }
 
     companion object {
