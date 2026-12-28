@@ -59,7 +59,9 @@ fun SettingsScreen(
     onScanLgApps: () -> Unit,
     onStartTclPairing: (String) -> Unit,
     onSubmitTclPin: (String) -> Unit,
-    onCancelTclPairing: () -> Unit
+    onCancelTclPairing: () -> Unit,
+    onExportSettings: (TvSettings) -> Unit,
+    onImportSettings: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -428,6 +430,38 @@ fun SettingsScreen(
 
             TextButton(onClick = { shortcuts = defaultShortcuts() }) {
                 Text("Reset app links to defaults", color = Color(0xFFA1A1AA), fontSize = 12.sp)
+            }
+        }
+
+        // --- BACKUP & TRANSFER SECTION ---
+        SettingsCard(title = "Backup & Transfer (Export / Import)") {
+            Text(
+                text = "Exports all TV IPs, MACs, LG pairing key, Getflix rules, and app links to a JSON file. On a second phone, import the file and do the 6-character TCL code once.",
+                color = Color(0xFFA1A1AA),
+                fontSize = 12.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onExportSettings(buildUpdatedSettings()) },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFF3F3F46)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                ) {
+                    Text("Export JSON")
+                }
+                OutlinedButton(
+                    onClick = onImportSettings,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFF3F3F46)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                ) {
+                    Text("Import JSON")
+                }
             }
         }
 
