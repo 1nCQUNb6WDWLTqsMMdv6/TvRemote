@@ -3,6 +3,7 @@ package com.local.tvremote.ui
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,15 +42,20 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SettingsInputHdmi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.local.tvremote.model.AppShortcut
 import com.local.tvremote.model.GatewayStatus
+import com.local.tvremote.model.LgInput
 import com.local.tvremote.model.TvTarget
 
 @Composable
@@ -77,9 +84,15 @@ fun RemoteScreen(
     shortcuts: List<AppShortcut>,
     gatewayStatus: GatewayStatus,
     requireConfirmOnGetflix: Boolean,
+    tclNeedsRestart: Boolean,
+    showLgInputDialog: Boolean,
+    lgInputs: List<LgInput>,
+    lgInputsLoading: Boolean,
     onOpenSettings: () -> Unit,
     onReconnect: () -> Unit,
     onWakeOnLan: () -> Unit,
+    onRestartTcl: () -> Unit,
+    onConfirmTclRestarted: () -> Unit,
     onPower: () -> Unit,
     onUp: () -> Unit,
     onDown: () -> Unit,
@@ -87,6 +100,9 @@ fun RemoteScreen(
     onRight: () -> Unit,
     onSelect: () -> Unit,
     onBack: () -> Unit,
+    onInput: () -> Unit,
+    onDismissLgInputDialog: () -> Unit,
+    onSelectLgInput: (LgInput) -> Unit,
     onHome: () -> Unit,
     onVolumeUp: () -> Unit,
     onVolumeDown: () -> Unit,
@@ -109,6 +125,7 @@ fun RemoteScreen(
     val statusDotColor = when {
         connectionStatus.contains("Connected", ignoreCase = true) -> Color(0xFF22C55E)
         connectionStatus.contains("Connecting", ignoreCase = true) ||
+            connectionStatus.contains("reconnecting", ignoreCase = true) ||
             connectionStatus.contains("Approve", ignoreCase = true) ||
             connectionStatus.contains("Enter", ignoreCase = true) -> Color(0xFFF59E0B)
         else -> Color(0xFFEF4444)
@@ -167,7 +184,7 @@ fun RemoteScreen(
             }
         }
 
-        // Connection status + quick Reconnect / Wake / Power row
+        // Connection status + quick Reconnect row
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = Color(0xFF121215),
@@ -208,9 +225,10 @@ fun RemoteScreen(
             }
         }
 
+        // Power row: LG = Wake TV | Power Off; TCL = Wake | Restart | Power
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
                 onClick = { tap(onWakeOnLan) },
@@ -218,14 +236,39 @@ fun RemoteScreen(
                     .weight(1f)
                     .height(44.dp),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF18261D),
                     contentColor = Color(0xFF86EFAC)
                 )
             ) {
                 Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Wake TV", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    if (target == TvTarget.LG) "Wake TV" else "Wake",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+
+            if (target == TvTarget.TCL) {
+                Button(
+                    onClick = { tap(onRestartTcl) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF261F12),
+                        contentColor = Color(0xFFFDE68A)
+                    )
+                ) {
+                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Restart", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
             }
 
             Button(
@@ -234,17 +277,19 @@ fun RemoteScreen(
                     .weight(1f)
                     .height(44.dp),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF2D1417),
                     contentColor = Color(0xFFFCA5A5)
                 )
             ) {
                 Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 Text(
                     if (target == TvTarget.LG) "Power Off" else "Power",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
         }
@@ -255,10 +300,13 @@ fun RemoteScreen(
             shortcuts = shortcuts,
             gatewayStatus = gatewayStatus,
             requireConfirm = requireConfirmOnGetflix,
-            onLaunch = { app -> tap { onLaunchApp(app) } }
+            tclNeedsRestart = tclNeedsRestart,
+            onLaunch = { app -> tap { onLaunchApp(app) } },
+            onRestartTcl = { tap(onRestartTcl) },
+            onConfirmTclRestarted = onConfirmTclRestarted
         )
 
-        // D-Pad + Back / Home
+        // D-Pad + Back / Input / Home
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = Color(0xFF101013),
@@ -302,12 +350,18 @@ fun RemoteScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     NavActionButton(
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
                         label = "Back",
                         onClick = { tap(onBack) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    NavActionButton(
+                        icon = Icons.Rounded.SettingsInputHdmi,
+                        label = "Input",
+                        onClick = { tap(onInput) },
                         modifier = Modifier.weight(1f)
                     )
                     NavActionButton(
@@ -435,6 +489,80 @@ fun RemoteScreen(
             modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
         )
     }
+
+    if (showLgInputDialog) {
+        AlertDialog(
+            onDismissRequest = onDismissLgInputDialog,
+            containerColor = Color(0xFF141418),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFE4E4E7),
+            title = { Text("Select LG Input") },
+            text = {
+                when {
+                    lgInputsLoading -> {
+                        Text("Loading inputs from LG TV...", color = Color(0xFFA1A1AA), fontSize = 14.sp)
+                    }
+                    lgInputs.isEmpty() -> {
+                        Text(
+                            "No inputs returned yet. Make sure the LG TV is connected (and accept any permission popup on screen).",
+                            color = Color(0xFFA1A1AA),
+                            fontSize = 13.sp
+                        )
+                    }
+                    else -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            lgInputs.forEach { input ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            tap { onSelectLgInput(input) }
+                                        }
+                                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = input.label,
+                                            color = Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (input.label != input.id) {
+                                            Text(
+                                                text = input.id,
+                                                color = Color(0xFF71717A),
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                    if (input.connected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .background(Color(0xFF22C55E), CircleShape)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = Color(0xFF24242A))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissLgInputDialog) {
+                    Text("Close", color = Color(0xFFA1A1AA))
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -489,14 +617,15 @@ private fun NavActionButton(
         onClick = onClick,
         modifier = modifier.height(46.dp),
         shape = RoundedCornerShape(12.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = Color(0xFF1B1B20),
             contentColor = Color.White
         )
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
