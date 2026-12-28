@@ -276,13 +276,13 @@ fun RemoteScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     DpadKey(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Left") { tap(onLeft) }
 
                     Button(
                         onClick = { tap(onSelect) },
-                        modifier = Modifier.size(72.dp),
+                        modifier = Modifier.size(82.dp),
                         shape = CircleShape,
                         contentPadding = PaddingValues(0.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -290,7 +290,7 @@ fun RemoteScreen(
                             contentColor = Color.White
                         )
                     ) {
-                        Text("OK", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("OK", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     }
 
                     DpadKey(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Right") { tap(onRight) }
@@ -466,7 +466,7 @@ private fun DpadKey(
 ) {
     Button(
         onClick = onClick,
-        modifier = Modifier.size(width = 68.dp, height = 56.dp),
+        modifier = Modifier.size(width = 92.dp, height = 72.dp),
         shape = RoundedCornerShape(16.dp),
         contentPadding = PaddingValues(0.dp),
         colors = ButtonDefaults.buttonColors(
@@ -474,7 +474,7 @@ private fun DpadKey(
             contentColor = Color.White
         )
     ) {
-        Icon(icon, contentDescription = description, modifier = Modifier.size(30.dp))
+        Icon(icon, contentDescription = description, modifier = Modifier.size(46.dp))
     }
 }
 
