@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.collectAsState
@@ -33,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
@@ -46,6 +48,44 @@ class MainActivity : ComponentActivity() {
     private val gatewayStatusFlow = MutableStateFlow<GatewayStatus>(GatewayStatus.Unconfigured)
     private val lgAppsFlow = MutableStateFlow<List<InstalledTvApp>>(emptyList())
     private var lastAutoConnectAt = 0L
+    private var pendingExportJson: String? = null
+
+    private val exportSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val json = pendingExportJson
+        pendingExportJson = null
+        if (uri == null || json == null) return@registerForActivityResult
+        runCatching {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+            } ?: error("Could not open file for writing")
+        }.onSuccess {
+            Toast.makeText(this, "Settings exported!", Toast.LENGTH_SHORT).show()
+        }.onFailure { e ->
+            Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val importSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            val text = contentResolver.openInputStream(uri)
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                ?: error("Could not read file")
+            settingsFromJson(text)
+        }.onSuccess { imported ->
+            settingsFlow.value = imported
+            saveSettings(imported)
+            refreshGatewayStatus()
+            Toast.makeText(this, "Settings imported! Tap Save & Connect.", Toast.LENGTH_LONG).show()
+        }.onFailure { e ->
+            Toast.makeText(this, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -127,6 +167,15 @@ class MainActivity : ComponentActivity() {
                         },
                         onCancelTclPairing = {
                             tclClient.cancelPairing()
+                        },
+                        onExportSettings = { current ->
+                            settingsFlow.value = current
+                            saveSettings(current)
+                            pendingExportJson = settingsToJson(current)
+                            exportSettingsLauncher.launch("tvremote-settings.json")
+                        },
+                        onImportSettings = {
+                            importSettingsLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                         }
                     )
                 } else {
@@ -339,6 +388,60 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshGatewayStatus() {
         gatewayStatusFlow.value = checkWifiGateway(this, settingsFlow.value.getflixGatewayIp)
+    }
+
+    private fun settingsToJson(s: TvSettings): String {
+        val root = JSONObject()
+            .put("version", 1)
+            .put("lgIp", s.lgIp)
+            .put("lgMac", s.lgMac)
+            .put("lgClientKey", s.lgClientKey)
+            .put("lgUseSecureSocket", s.lgUseSecureSocket)
+            .put("tclIp", s.tclIp)
+            .put("tclGetflixIp", s.tclGetflixIp)
+            .put("tclMac", s.tclMac)
+            .put("getflixGatewayIp", s.getflixGatewayIp)
+            .put("requireConfirmOnGetflixApps", s.requireConfirmOnGetflixApps)
+
+        val shortcutsObj = JSONObject()
+        s.shortcuts.forEach { sc ->
+            shortcutsObj.put(
+                sc.id,
+                JSONObject()
+                    .put("lgAppId", sc.lgAppId)
+                    .put("tclLaunchUri", sc.tclLaunchUri)
+            )
+        }
+        root.put("shortcuts", shortcutsObj)
+        return root.toString(2)
+    }
+
+    private fun settingsFromJson(raw: String): TvSettings {
+        val root = JSONObject(raw)
+        val shortcutsObj = root.optJSONObject("shortcuts")
+        val shortcuts = defaultShortcuts().map { def ->
+            val saved = shortcutsObj?.optJSONObject(def.id)
+            if (saved != null) {
+                def.copy(
+                    lgAppId = saved.optString("lgAppId", def.lgAppId),
+                    tclLaunchUri = saved.optString("tclLaunchUri", def.tclLaunchUri)
+                )
+            } else {
+                def
+            }
+        }
+        return TvSettings(
+            lgIp = root.optString("lgIp", ""),
+            lgMac = root.optString("lgMac", ""),
+            lgClientKey = root.optString("lgClientKey", ""),
+            lgUseSecureSocket = root.optBoolean("lgUseSecureSocket", true),
+            tclIp = root.optString("tclIp", ""),
+            tclGetflixIp = root.optString("tclGetflixIp", ""),
+            tclMac = root.optString("tclMac", ""),
+            getflixGatewayIp = root.optString("getflixGatewayIp", ""),
+            requireConfirmOnGetflixApps = root.optBoolean("requireConfirmOnGetflixApps", true),
+            shortcuts = shortcuts
+        )
     }
 
     private fun prefs() = getSharedPreferences("tv_remote_prefs", Context.MODE_PRIVATE)
