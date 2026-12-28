@@ -30,7 +30,7 @@ fun defaultShortcuts(): List<AppShortcut> = listOf(
         id = "iplayer",
         label = "BBC iPlayer",
         lgAppId = "bbc.iplayer.3.0",
-        tclLaunchUri = "market://launch?id=bbc.iplayer.android",
+        tclLaunchUri = "bbciplayer://",
         showOnLg = true,
         showOnTcl = true,
         requiresGetflix = false
@@ -46,7 +46,7 @@ fun defaultShortcuts(): List<AppShortcut> = listOf(
     AppShortcut(
         id = "jiohotstar",
         label = "JioHotstar",
-        tclLaunchUri = "market://launch?id=in.startv.hotstar",
+        tclLaunchUri = "hotstar://in/home",
         showOnLg = false,
         showOnTcl = true,
         requiresGetflix = true
@@ -56,6 +56,12 @@ fun defaultShortcuts(): List<AppShortcut> = listOf(
 data class InstalledTvApp(
     val title: String,
     val id: String
+)
+
+data class LgInput(
+    val id: String,
+    val label: String,
+    val connected: Boolean = false
 )
 
 sealed class GatewayStatus {
