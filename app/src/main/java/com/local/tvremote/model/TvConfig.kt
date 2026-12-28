@@ -18,6 +18,7 @@ data class TvSettings(
     val lgClientKey: String = "",
     val lgUseSecureSocket: Boolean = true,
     val tclIp: String = "",
+    val tclGetflixIp: String = "",
     val tclMac: String = "",
     val getflixGatewayIp: String = "",
     val requireConfirmOnGetflixApps: Boolean = true,
