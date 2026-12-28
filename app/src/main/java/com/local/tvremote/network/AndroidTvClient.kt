@@ -365,7 +365,7 @@ class AndroidTvClient(private val certStore: PairingCertStore) {
 
     // --- Minimal wire-format helpers ---
 
-    private class ProtoWriter {
+    private inner class ProtoWriter {
         private val out = ByteArrayOutputStream()
 
         fun writeVarintField(fieldNumber: Int, value: Long) {
