@@ -1,5 +1,6 @@
 package com.local.tvremote.network
 
+import android.net.Network
 import com.local.tvremote.model.InstalledTvApp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,19 +51,23 @@ class LgWebOsClient(
         val request = Request.Builder().url(url).build()
         mainSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== mainSocket) return
                 _status.value = "Approve prompt on LG TV..."
                 sendRegister(webSocket, currentKey)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== mainSocket) return
                 runCatching { handleMessage(text) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== mainSocket) return
                 _status.value = "LG error: ${t.message ?: "connection failed"}"
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== mainSocket) return
                 _status.value = "Disconnected"
             }
         })
@@ -71,8 +76,9 @@ class LgWebOsClient(
     fun disconnect() {
         pointerSocket?.close(1000, "Closing")
         pointerSocket = null
-        mainSocket?.close(1000, "Closing")
+        val old = mainSocket
         mainSocket = null
+        old?.close(1000, "Closing")
     }
 
     private fun sendRegister(ws: WebSocket, savedKey: String) {
@@ -198,18 +204,69 @@ class LgWebOsClient(
     }
 
     companion object {
-        fun sendWakeOnLan(macAddress: String, broadcastIp: String = "255.255.255.255") {
+        fun sendWakeOnLan(
+            macAddress: String,
+            targetIp: String = "",
+            wifiNetwork: Network? = null
+        ): String {
             val clean = macAddress.replace(":", "").replace("-", "").trim()
-            if (clean.length != 12) return
+            if (clean.length != 12 || !clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                return "Invalid MAC address (need 12 hex characters)"
+            }
             val macBytes = ByteArray(6) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
-            val packet = ByteArray(6 + 16 * 6)
-            for (i in 0 until 6) packet[i] = 0xFF.toByte()
-            for (i in 0 until 16) System.arraycopy(macBytes, 0, packet, 6 + i * 6, 6)
+            val magic = ByteArray(6 + 16 * 6)
+            for (i in 0 until 6) magic[i] = 0xFF.toByte()
+            for (i in 0 until 16) System.arraycopy(macBytes, 0, magic, 6 + i * 6, 6)
 
-            DatagramSocket().use { socket ->
-                socket.broadcast = true
-                val address = InetAddress.getByName(broadcastIp)
-                socket.send(DatagramPacket(packet, packet.size, address, 9))
+            val targets = buildSet {
+                val parts = targetIp.trim().split(".")
+                if (parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }) {
+                    add("${parts[0]}.${parts[1]}.${parts[2]}.255")
+                }
+                add("255.255.255.255")
+            }
+            val ports = listOf(9, 7)
+
+            return try {
+                var sentCount = 0
+                var boundToWifi = false
+                DatagramSocket().use { socket ->
+                    socket.broadcast = true
+                    if (wifiNetwork != null) {
+                        boundToWifi = runCatching { wifiNetwork.bindSocket(socket) }.isSuccess
+                    }
+                    repeat(3) { attempt ->
+                        for (host in targets) {
+                            val address = InetAddress.getByName(host)
+                            for (port in ports) {
+                                val ok = runCatching {
+                                    socket.send(DatagramPacket(magic, magic.size, address, port))
+                                }.isSuccess
+                                if (ok) sentCount++
+                            }
+                        }
+                        if (attempt < 2) Thread.sleep(40)
+                    }
+                }
+                if (sentCount == 0 && boundToWifi) {
+                    DatagramSocket().use { socket ->
+                        socket.broadcast = true
+                        for (host in targets) {
+                            val address = InetAddress.getByName(host)
+                            for (port in ports) {
+                                runCatching {
+                                    socket.send(DatagramPacket(magic, magic.size, address, port))
+                                    sentCount++
+                                }
+                            }
+                        }
+                    }
+                }
+                val primary = targets.first()
+                if (sentCount > 0) "Wake signal sent to $primary"
+                else "Wake blocked — check VPN/AdGuard LAN bypass"
+            } catch (e: Exception) {
+                "Wake failed: ${e.message ?: "network error"}"
             }
         }
 
