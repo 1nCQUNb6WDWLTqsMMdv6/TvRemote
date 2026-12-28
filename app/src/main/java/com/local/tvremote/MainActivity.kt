@@ -2,8 +2,10 @@ package com.local.tvremote
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
@@ -21,6 +23,7 @@ import androidx.lifecycle.lifecycleScope
 import com.local.tvremote.model.AppShortcut
 import com.local.tvremote.model.GatewayStatus
 import com.local.tvremote.model.InstalledTvApp
+import com.local.tvremote.model.LgInput
 import com.local.tvremote.model.TvSettings
 import com.local.tvremote.model.TvTarget
 import com.local.tvremote.model.defaultShortcuts
@@ -30,7 +33,9 @@ import com.local.tvremote.network.PairingCertStore
 import com.local.tvremote.ui.RemoteScreen
 import com.local.tvremote.ui.SettingsScreen
 import com.local.tvremote.ui.checkWifiGateway
+import com.local.tvremote.ui.detectCurrentWifiGateway
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,8 +52,24 @@ class MainActivity : ComponentActivity() {
     private val showSettingsFlow = MutableStateFlow(false)
     private val gatewayStatusFlow = MutableStateFlow<GatewayStatus>(GatewayStatus.Unconfigured)
     private val lgAppsFlow = MutableStateFlow<List<InstalledTvApp>>(emptyList())
+
+    private val lgInputsFlow = MutableStateFlow<List<LgInput>>(emptyList())
+    private val lgInputsLoadingFlow = MutableStateFlow(false)
+    private val showLgInputDialogFlow = MutableStateFlow(false)
+
+    private val tclNeedsRestartFlow = MutableStateFlow(false)
+
     private var lastAutoConnectAt = 0L
     private var pendingExportJson: String? = null
+    private var restartTriggeredAt = 0L
+    private var tclDroppedAt = 0L
+    private var wifiCallbackRegistered = false
+
+    private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = onWifiChanged()
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = onWifiChanged()
+        override fun onLost(network: Network) = onWifiChanged()
+    }
 
     private val exportSettingsLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -103,12 +124,24 @@ class MainActivity : ComponentActivity() {
             },
             onInstalledApps = { apps ->
                 lgAppsFlow.value = apps
+            },
+            onExternalInputs = { inputs ->
+                lgInputsLoadingFlow.value = false
+                lgInputsFlow.value = inputs
             }
         )
-        tclClient = AndroidTvClient(certStore)
+        tclClient = AndroidTvClient(
+            certStore = certStore,
+            wifiNetworkProvider = { findWifiNetwork() },
+            isPairedProvider = { isTclPaired() },
+            onPairedSuccess = { setTclPaired(true) },
+            onConnected = { handleTclConnected() },
+            onConnectionLost = { handleTclDisconnected() }
+        )
 
         settingsFlow.value = loadSettings()
         targetFlow.value = loadLastTarget()
+        tclNeedsRestartFlow.value = prefs().getBoolean("tcl_needs_restart", false)
         refreshGatewayStatus()
 
         setContent {
@@ -120,6 +153,10 @@ class MainActivity : ComponentActivity() {
             val tclStatus by tclClient.status.collectAsState()
             val tclAwaitingPin by tclClient.awaitingPin.collectAsState()
             val lgInstalledApps by lgAppsFlow.collectAsState()
+            val tclNeedsRestart by tclNeedsRestartFlow.collectAsState()
+            val showLgInputDialog by showLgInputDialogFlow.collectAsState()
+            val lgInputs by lgInputsFlow.collectAsState()
+            val lgInputsLoading by lgInputsLoadingFlow.collectAsState()
 
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -152,7 +189,7 @@ class MainActivity : ComponentActivity() {
                                 if (ip.isBlank()) {
                                     Toast.makeText(this, "Enter LG IP, tap Save, and connect first", Toast.LENGTH_SHORT).show()
                                 } else {
-                                    lgClient.connect(ip, settingsFlow.value.lgClientKey, settingsFlow.value.lgUseSecureSocket)
+                                    lgClient.connect(ip, settingsFlow.value.lgClientKey, settingsFlow.value.lgUseSecureSocket, findWifiNetwork())
                                     Toast.makeText(this, "Connecting to LG — tap Scan again once connected", Toast.LENGTH_SHORT).show()
                                 }
                             } else {
@@ -191,6 +228,10 @@ class MainActivity : ComponentActivity() {
                         shortcuts = settings.shortcuts,
                         gatewayStatus = gatewayStatus,
                         requireConfirmOnGetflix = settings.requireConfirmOnGetflixApps,
+                        tclNeedsRestart = tclNeedsRestart,
+                        showLgInputDialog = showLgInputDialog,
+                        lgInputs = lgInputs,
+                        lgInputsLoading = lgInputsLoading,
                         onOpenSettings = {
                             refreshGatewayStatus()
                             showSettingsFlow.value = true
@@ -200,6 +241,8 @@ class MainActivity : ComponentActivity() {
                             connectActiveTv()
                         },
                         onWakeOnLan = { sendWakeForActiveTv() },
+                        onRestartTcl = { triggerTclRestartMenu() },
+                        onConfirmTclRestarted = { clearTclNeedsRestart() },
                         onPower = {
                             if (target == TvTarget.LG) lgClient.powerOff()
                             else tclClient.sendKey(AndroidTvClient.KEY_POWER)
@@ -227,6 +270,13 @@ class MainActivity : ComponentActivity() {
                         onBack = {
                             if (target == TvTarget.LG) lgClient.sendButton("BACK")
                             else tclClient.sendKey(AndroidTvClient.KEY_BACK)
+                        },
+                        onInput = { handleInputButton() },
+                        onDismissLgInputDialog = { showLgInputDialogFlow.value = false },
+                        onSelectLgInput = { input ->
+                            showLgInputDialogFlow.value = false
+                            lgClient.switchInput(input.id)
+                            Toast.makeText(this, "Switching LG to ${input.label}", Toast.LENGTH_SHORT).show()
                         },
                         onHome = {
                             if (target == TvTarget.LG) lgClient.sendButton("HOME")
@@ -269,15 +319,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        registerWifiWatcher()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshGatewayStatus()
         if (!showSettingsFlow.value && !tclClient.awaitingPin.value) {
             val now = System.currentTimeMillis()
-            if (now - lastAutoConnectAt > 1500L) {
+            if (now - lastAutoConnectAt > 1200L) {
                 connectActiveTv()
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        unregisterWifiWatcher()
+        tclClient.pauseReconnect()
     }
 
     override fun onDestroy() {
@@ -311,6 +372,88 @@ class MainActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
+    private fun registerWifiWatcher() {
+        if (wifiCallbackRegistered) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(request, wifiCallback)
+            wifiCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterWifiWatcher() {
+        if (!wifiCallbackRegistered) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        runCatching { cm.unregisterNetworkCallback(wifiCallback) }
+        wifiCallbackRegistered = false
+    }
+
+    private fun onWifiChanged() {
+        runOnUiThread {
+            val oldStatus = gatewayStatusFlow.value
+            refreshGatewayStatus()
+            val newStatus = gatewayStatusFlow.value
+            if (oldStatus != newStatus && !showSettingsFlow.value && !tclClient.awaitingPin.value) {
+                connectActiveTv()
+            }
+        }
+    }
+
+    private fun handleInputButton() {
+        if (targetFlow.value == TvTarget.TCL) {
+            tclClient.sendKey(AndroidTvClient.KEY_INPUT)
+        } else {
+            if (lgClient.status.value != "LG Connected") {
+                Toast.makeText(this, "Connecting to LG TV first...", Toast.LENGTH_SHORT).show()
+                connectActiveTv()
+                return
+            }
+            lgInputsFlow.value = emptyList()
+            lgInputsLoadingFlow.value = true
+            showLgInputDialogFlow.value = true
+            lgClient.fetchExternalInputs()
+        }
+    }
+
+    private fun triggerTclRestartMenu() {
+        restartTriggeredAt = System.currentTimeMillis()
+        tclDroppedAt = 0L
+        Toast.makeText(this, "Holding Power on TCL — select Restart on screen", Toast.LENGTH_LONG).show()
+        tclClient.sendLongKey(AndroidTvClient.KEY_POWER, 2000L)
+    }
+
+    private fun handleTclDisconnected() {
+        val now = System.currentTimeMillis()
+        if (restartTriggeredAt > 0L && now - restartTriggeredAt < 180_000L && tclDroppedAt == 0L) {
+            tclDroppedAt = now
+        }
+    }
+
+    private fun handleTclConnected() {
+        val now = System.currentTimeMillis()
+        val sawRealReboot = tclDroppedAt > 0L && (now - tclDroppedAt >= 10_000L)
+        if (sawRealReboot && tclNeedsRestartFlow.value && gatewayStatusFlow.value is GatewayStatus.Matched) {
+            runOnUiThread {
+                clearTclNeedsRestart()
+                restartTriggeredAt = 0L
+                tclDroppedAt = 0L
+                Toast.makeText(this, "TCL restarted — Getflix DNS cleared!", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun setTclNeedsRestart(value: Boolean) {
+        tclNeedsRestartFlow.value = value
+        prefs().edit().putBoolean("tcl_needs_restart", value).apply()
+    }
+
+    private fun clearTclNeedsRestart() {
+        setTclNeedsRestart(false)
+    }
+
     private fun activeTclIp(): String {
         val s = settingsFlow.value
         val onGetflix = gatewayStatusFlow.value is GatewayStatus.Matched
@@ -333,7 +476,7 @@ class MainActivity : ComponentActivity() {
         when (targetFlow.value) {
             TvTarget.LG -> {
                 tclClient.disconnect()
-                lgClient.connect(s.lgIp, s.lgClientKey, s.lgUseSecureSocket)
+                lgClient.connect(s.lgIp, s.lgClientKey, s.lgUseSecureSocket, findWifiNetwork())
             }
             TvTarget.TCL -> {
                 lgClient.disconnect()
@@ -365,8 +508,42 @@ class MainActivity : ComponentActivity() {
         val wifiNet = findWifiNetwork()
         lifecycleScope.launch(Dispatchers.IO) {
             val result = LgWebOsClient.sendWakeOnLan(mac, ip, wifiNet)
-            withContext(Dispatchers.Main) {
-                Toast.makeText(this@MainActivity, result, Toast.LENGTH_LONG).show()
+            if (isLg) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, result, Toast.LENGTH_LONG).show()
+                }
+                delay(3500)
+                withContext(Dispatchers.Main) {
+                    if (targetFlow.value == TvTarget.LG) connectActiveTv()
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "$result — waking TCL screen...", Toast.LENGTH_SHORT).show()
+                }
+                delay(4500)
+                withContext(Dispatchers.Main) {
+                    if (!tclClient.isConnected() && ip.isNotBlank()) {
+                        tclClient.connect(ip)
+                    }
+                }
+                var connected = false
+                repeat(20) {
+                    if (tclClient.isConnected()) {
+                        connected = true
+                        return@repeat
+                    }
+                    delay(250)
+                }
+                if (connected) {
+                    tclClient.sendKey(AndroidTvClient.KEY_POWER)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(this@MainActivity, "TCL Power command sent", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(this@MainActivity, "Wake packet sent — TV still in deep standby", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         }
     }
@@ -387,7 +564,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshGatewayStatus() {
-        gatewayStatusFlow.value = checkWifiGateway(this, settingsFlow.value.getflixGatewayIp)
+        val status = checkWifiGateway(this, settingsFlow.value.getflixGatewayIp)
+        gatewayStatusFlow.value = status
+
+        val currentGw = detectCurrentWifiGateway(this)
+        if (!currentGw.isNullOrBlank()) {
+            val prevGw = prefs().getString("last_seen_gw", "") ?: ""
+            if (prevGw.isNotBlank() && prevGw != currentGw) {
+                if (status is GatewayStatus.Matched) {
+                    setTclNeedsRestart(true)
+                } else {
+                    setTclNeedsRestart(false)
+                }
+            }
+            if (prevGw != currentGw) {
+                prefs().edit().putString("last_seen_gw", currentGw).apply()
+            }
+        }
+    }
+
+    private fun isTclPaired(): Boolean = prefs().getBoolean("tcl_paired", false)
+
+    private fun setTclPaired(paired: Boolean) {
+        prefs().edit().putBoolean("tcl_paired", paired).apply()
     }
 
     private fun settingsToJson(s: TvSettings): String {
@@ -424,7 +623,7 @@ class MainActivity : ComponentActivity() {
             if (saved != null) {
                 def.copy(
                     lgAppId = saved.optString("lgAppId", def.lgAppId),
-                    tclLaunchUri = saved.optString("tclLaunchUri", def.tclLaunchUri)
+                    tclLaunchUri = migrateBrokenTclLink(saved.optString("tclLaunchUri", def.tclLaunchUri))
                 )
             } else {
                 def
@@ -444,15 +643,30 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun migrateBrokenTclLink(uri: String): String = when (uri.trim()) {
+        "market://launch?id=bbc.iplayer.android" -> "bbciplayer://"
+        "market://launch?id=in.startv.hotstar" -> "hotstar://in/home"
+        else -> uri
+    }
+
     private fun prefs() = getSharedPreferences("tv_remote_prefs", Context.MODE_PRIVATE)
 
     private fun loadSettings(): TvSettings {
         val p = prefs()
+        var migrated = false
         val shortcuts = defaultShortcuts().map { def ->
+            val rawTcl = p.getString("app_tcl_${def.id}", def.tclLaunchUri) ?: def.tclLaunchUri
+            val fixedTcl = migrateBrokenTclLink(rawTcl)
+            if (fixedTcl != rawTcl) migrated = true
             def.copy(
                 lgAppId = p.getString("app_lg_${def.id}", def.lgAppId) ?: def.lgAppId,
-                tclLaunchUri = p.getString("app_tcl_${def.id}", def.tclLaunchUri) ?: def.tclLaunchUri
+                tclLaunchUri = fixedTcl
             )
+        }
+        if (migrated) {
+            val ed = p.edit()
+            shortcuts.forEach { ed.putString("app_tcl_${it.id}", it.tclLaunchUri) }
+            ed.apply()
         }
         return TvSettings(
             lgIp = p.getString("lg_ip", "") ?: "",
