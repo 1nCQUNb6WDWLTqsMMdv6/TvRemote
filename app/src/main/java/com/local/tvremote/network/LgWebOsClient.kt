@@ -1,0 +1,233 @@
+package com.local.tvremote.network
+
+import com.local.tvremote.model.InstalledTvApp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+class LgWebOsClient(
+    private val onClientKeyReceived: (String) -> Unit,
+    private val onInstalledApps: (List<InstalledTvApp>) -> Unit
+) {
+    private val _status = MutableStateFlow("Disconnected")
+    val status: StateFlow<String> = _status
+
+    private val client: OkHttpClient = buildLocalLanClient()
+    private var mainSocket: WebSocket? = null
+    private var pointerSocket: WebSocket? = null
+    private val nextId = AtomicInteger(1)
+    private var appsRequestId: String? = null
+    private var pointerRequestId: String? = null
+    private var currentKey: String = ""
+
+    fun connect(ip: String, savedClientKey: String, useSecure: Boolean = true) {
+        disconnect()
+        val host = ip.trim()
+        if (host.isEmpty()) {
+            _status.value = "Set LG IP in Settings"
+            return
+        }
+        currentKey = savedClientKey
+        val url = if (useSecure) "wss://$host:3001" else "ws://$host:3000"
+        _status.value = "Connecting to $host..."
+
+        val request = Request.Builder().url(url).build()
+        mainSocket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                _status.value = "Approve prompt on LG TV..."
+                sendRegister(webSocket, currentKey)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching { handleMessage(text) }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                _status.value = "LG error: ${t.message ?: "connection failed"}"
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                _status.value = "Disconnected"
+            }
+        })
+    }
+
+    fun disconnect() {
+        pointerSocket?.close(1000, "Closing")
+        pointerSocket = null
+        mainSocket?.close(1000, "Closing")
+        mainSocket = null
+    }
+
+    private fun sendRegister(ws: WebSocket, savedKey: String) {
+        val permissions = JSONArray(
+            listOf(
+                "LAUNCH",
+                "LAUNCH_WEBAPP",
+                "APP_TO_APP",
+                "CONTROL_AUDIO",
+                "CONTROL_POWER",
+                "CONTROL_INPUT_TEXT",
+                "CONTROL_INPUT_MEDIA_PLAYBACK",
+                "CONTROL_MOUSE_AND_KEYBOARD",
+                "READ_INSTALLED_APPS"
+            )
+        )
+        val manifest = JSONObject()
+            .put("manifestVersion", 1)
+            .put("permissions", permissions)
+
+        val payload = JSONObject()
+            .put("pairingType", "PROMPT")
+            .put("manifest", manifest)
+        if (savedKey.isNotBlank()) {
+            payload.put("client-key", savedKey)
+        }
+
+        val frame = JSONObject()
+            .put("type", "register")
+            .put("id", "reg_${nextId.getAndIncrement()}")
+            .put("payload", payload)
+        ws.send(frame.toString())
+    }
+
+    private fun sendRequest(uri: String, payload: JSONObject = JSONObject()): String? {
+        val ws = mainSocket ?: return null
+        val id = "req_${nextId.getAndIncrement()}"
+        val msg = JSONObject()
+            .put("type", "request")
+            .put("id", id)
+            .put("uri", uri)
+            .put("payload", payload)
+        ws.send(msg.toString())
+        return id
+    }
+
+    private fun handleMessage(text: String) {
+        val json = JSONObject(text)
+        val type = json.optString("type")
+        val id = json.optString("id")
+        val payload = json.optJSONObject("payload")
+
+        when (type) {
+            "registered" -> {
+                val key = payload?.optString("client-key").orEmpty()
+                if (key.isNotEmpty() && key != currentKey) {
+                    currentKey = key
+                    onClientKeyReceived(key)
+                }
+                _status.value = "LG Connected"
+                pointerRequestId = sendRequest("ssap://com.webos.service.networkinput/getPointerInputSocket")
+            }
+
+            "response" -> {
+                if (id == pointerRequestId) {
+                    val socketPath = payload?.optString("socketPath").orEmpty()
+                    if (socketPath.isNotEmpty()) openPointerSocket(socketPath)
+                } else if (id == appsRequestId) {
+                    val arr = payload?.optJSONArray("launchPoints") ?: return
+                    val apps = buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val appId = obj.optString("id")
+                            val title = obj.optString("title", appId)
+                            if (appId.isNotEmpty()) add(InstalledTvApp(title, appId))
+                        }
+                    }.sortedBy { it.title.lowercase() }
+                    onInstalledApps(apps)
+                }
+            }
+
+            "error" -> {
+                val err = json.optString("error", "Unknown LG error")
+                _status.value = "LG: $err"
+            }
+        }
+    }
+
+    private fun openPointerSocket(url: String) {
+        pointerSocket?.close(1000, "Reconnect")
+        val req = Request.Builder().url(url).build()
+        pointerSocket = client.newWebSocket(req, object : WebSocketListener() {})
+    }
+
+    fun sendButton(name: String) {
+        pointerSocket?.send("type:button\nname:$name\n\n")
+    }
+
+    fun volumeUp() { sendRequest("ssap://audio/volumeUp") }
+    fun volumeDown() { sendRequest("ssap://audio/volumeDown") }
+    fun mute() { sendButton("MUTE") }
+    fun powerOff() { sendRequest("ssap://system/turnOff") }
+
+    fun mediaPlay() { sendRequest("ssap://media.controls/play") }
+    fun mediaPause() { sendRequest("ssap://media.controls/pause") }
+    fun mediaRewind() { sendRequest("ssap://media.controls/rewind") }
+    fun mediaFastForward() { sendRequest("ssap://media.controls/fastForward") }
+
+    fun launchApp(appId: String) {
+        sendRequest("ssap://com.webos.applicationManager/launch", JSONObject().put("id", appId))
+    }
+
+    fun insertText(text: String) {
+        sendRequest("ssap://com.webos.service.ime/insertText", JSONObject().put("text", text).put("replace", 0))
+    }
+
+    fun sendEnterKey() {
+        sendRequest("ssap://com.webos.service.ime/sendEnterKey")
+    }
+
+    fun scanInstalledApps() {
+        appsRequestId = sendRequest("ssap://com.webos.applicationManager/listLaunchPoints")
+    }
+
+    companion object {
+        fun sendWakeOnLan(macAddress: String, broadcastIp: String = "255.255.255.255") {
+            val clean = macAddress.replace(":", "").replace("-", "").trim()
+            if (clean.length != 12) return
+            val macBytes = ByteArray(6) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+            val packet = ByteArray(6 + 16 * 6)
+            for (i in 0 until 6) packet[i] = 0xFF.toByte()
+            for (i in 0 until 16) System.arraycopy(macBytes, 0, packet, 6 + i * 6, 6)
+
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                val address = InetAddress.getByName(broadcastIp)
+                socket.send(DatagramPacket(packet, packet.size, address, 9))
+            }
+        }
+
+        private fun buildLocalLanClient(): OkHttpClient {
+            val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
+                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            })
+            val ssl = SSLContext.getInstance("TLS").apply {
+                init(null, trustAll, SecureRandom())
+            }
+            return OkHttpClient.Builder()
+                .sslSocketFactory(ssl.socketFactory, trustAll[0] as X509TrustManager)
+                .hostnameVerifier { _, _ -> true }
+                .pingInterval(20, TimeUnit.SECONDS)
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .build()
+        }
+    }
+}
