@@ -22,16 +22,17 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          DEST_DIR="${ANDROID_USER_HOME:-$HOME/.android}"
+          mkdir -p "$DEST_DIR"
+          echo "ANDROID_USER_HOME=$DEST_DIR" >> "$GITHUB_ENV"
           if [ -n "$KEYSTORE_B64" ]; then
-            DEST_DIR="${ANDROID_USER_HOME:-$HOME/.android}"
-            mkdir -p "$DEST_DIR"
             printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > /tmp/raw.p12
             SRC_ALIAS=$(keytool -list -keystore /tmp/raw.p12 -storepass android | grep -i "PrivateKeyEntry" | head -n 1 | cut -d',' -f1)
             keytool -importkeystore \
               -srckeystore /tmp/raw.p12 -srcstoretype PKCS12 -srcstorepass android -srcalias "$SRC_ALIAS" \
               -destkeystore "$DEST_DIR/debug.keystore" -deststoretype PKCS12 -deststorepass android -destalias androiddebugkey -destkeypass android -noprompt
             rm -f /tmp/raw.p12
-            echo "Fixed debug keystore restored (alias: androiddebugkey)."
+            echo "Fixed debug keystore restored to $DEST_DIR/debug.keystore (alias: androiddebugkey)."
           else
             echo "No DEBUG_KEYSTORE_BASE64 secret set — using temporary debug key."
           fi
@@ -43,10 +44,19 @@ jobs:
           cache-provider: basic
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: gradle :app:assembleDebug -PbuildVersionCode=${{ github.run_number }} --no-daemon
 
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk TvRemote.apk
+
+      - name: Verify APK Signature
+        run: |
+          APKSIGNER=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs TvRemote.apk
+          else
+            echo "apksigner not found on runner"
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
