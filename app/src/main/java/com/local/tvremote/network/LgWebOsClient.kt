@@ -31,8 +31,7 @@ class LgWebOsClient(
     private val _status = MutableStateFlow("Disconnected")
     val status: StateFlow<String> = _status
 
-    private val baseClient: OkHttpClient = buildLocalLanClient()
-    private var activeClient: OkHttpClient = baseClient
+    private val client: OkHttpClient = buildLocalLanClient()
     private var mainSocket: WebSocket? = null
     private var pointerSocket: WebSocket? = null
     private val nextId = AtomicInteger(1)
@@ -45,7 +44,7 @@ class LgWebOsClient(
         ip: String,
         savedClientKey: String,
         useSecure: Boolean = true,
-        wifiNetwork: Network? = null
+        @Suppress("UNUSED_PARAMETER") wifiNetwork: Network? = null
     ) {
         disconnect()
         val host = ip.trim()
@@ -54,18 +53,11 @@ class LgWebOsClient(
             return
         }
         currentKey = savedClientKey
-        activeClient = if (wifiNetwork != null) {
-            baseClient.newBuilder()
-                .socketFactory(wifiNetwork.socketFactory)
-                .build()
-        } else {
-            baseClient
-        }
         val url = if (useSecure) "wss://$host:3001" else "ws://$host:3000"
         _status.value = "Connecting to $host..."
 
         val request = Request.Builder().url(url).build()
-        mainSocket = activeClient.newWebSocket(request, object : WebSocketListener() {
+        mainSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (webSocket !== mainSocket) return
                 _status.value = "Approve prompt on LG TV..."
@@ -203,7 +195,7 @@ class LgWebOsClient(
     private fun openPointerSocket(url: String) {
         pointerSocket?.close(1000, "Reconnect")
         val req = Request.Builder().url(url).build()
-        pointerSocket = activeClient.newWebSocket(req, object : WebSocketListener() {})
+        pointerSocket = client.newWebSocket(req, object : WebSocketListener() {})
     }
 
     fun sendButton(name: String) {
