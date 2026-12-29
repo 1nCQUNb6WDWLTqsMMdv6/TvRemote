@@ -12,8 +12,27 @@ android {
         applicationId = "com.local.tvremote"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        val ciVersionCode = project.findProperty("buildVersionCode")?.toString()?.toIntOrNull() ?: 1
+        versionCode = ciVersionCode
+        versionName = "1.$ciVersionCode"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val ciKeystore = file("ci-debug.keystore")
+            if (ciKeystore.exists()) {
+                storeFile = ciKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     buildFeatures {
