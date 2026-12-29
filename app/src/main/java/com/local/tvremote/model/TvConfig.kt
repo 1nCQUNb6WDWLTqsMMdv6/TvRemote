@@ -30,8 +30,16 @@ fun defaultShortcuts(): List<AppShortcut> = listOf(
         id = "iplayer",
         label = "BBC iPlayer",
         lgAppId = "bbc.iplayer.3.0",
-        tclLaunchUri = "bbciplayer://",
+        tclLaunchUri = "",
         showOnLg = true,
+        showOnTcl = false,
+        requiresGetflix = false
+    ),
+    AppShortcut(
+        id = "appletv",
+        label = "Apple TV",
+        tclLaunchUri = "https://tv.apple.com",
+        showOnLg = false,
         showOnTcl = true,
         requiresGetflix = false
     ),
