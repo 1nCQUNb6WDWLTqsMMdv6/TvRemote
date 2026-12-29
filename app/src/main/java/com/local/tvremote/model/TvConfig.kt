@@ -36,6 +36,15 @@ fun defaultShortcuts(): List<AppShortcut> = listOf(
         requiresGetflix = false
     ),
     AppShortcut(
+        id = "luna",
+        label = "Luna",
+        lgAppId = "com.amazon.luna",
+        tclLaunchUri = "",
+        showOnLg = true,
+        showOnTcl = false,
+        requiresGetflix = false
+    ),
+    AppShortcut(
         id = "appletv",
         label = "Apple TV",
         tclLaunchUri = "https://tv.apple.com",
