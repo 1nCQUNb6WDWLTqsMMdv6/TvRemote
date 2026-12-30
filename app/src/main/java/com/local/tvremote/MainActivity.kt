@@ -1,6 +1,7 @@
 package com.local.tvremote
 
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -34,6 +35,8 @@ import com.local.tvremote.ui.RemoteScreen
 import com.local.tvremote.ui.SettingsScreen
 import com.local.tvremote.ui.checkWifiGateway
 import com.local.tvremote.ui.detectCurrentWifiGateway
+import com.local.tvremote.widget.TvRemoteWidgetProvider
+import com.local.tvremote.widget.WidgetRemoteService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +64,7 @@ class MainActivity : ComponentActivity() {
 
     private var lastAutoConnectAt = 0L
     private var pendingExportJson: String? = null
+    private var pendingOpenLgInputs = false
     private var restartTriggeredAt = 0L
     private var tclDroppedAt = 0L
     private var wifiCallbackRegistered = false
@@ -143,6 +147,17 @@ class MainActivity : ComponentActivity() {
         targetFlow.value = loadLastTarget()
         tclNeedsRestartFlow.value = prefs().getBoolean("tcl_needs_restart", false)
         refreshGatewayStatus()
+        handleLaunchIntent(intent)
+
+        lifecycleScope.launch {
+            lgClient.status.collect { status ->
+                if (status == "LG Connected" && pendingOpenLgInputs) {
+                    pendingOpenLgInputs = false
+                    lgInputsLoadingFlow.value = true
+                    lgClient.fetchExternalInputs()
+                }
+            }
+        }
 
         setContent {
             val settings by settingsFlow.collectAsState()
@@ -272,8 +287,12 @@ class MainActivity : ComponentActivity() {
                             else tclClient.sendKey(AndroidTvClient.KEY_BACK)
                         },
                         onInput = { handleInputButton() },
-                        onDismissLgInputDialog = { showLgInputDialogFlow.value = false },
+                        onDismissLgInputDialog = {
+                            pendingOpenLgInputs = false
+                            showLgInputDialogFlow.value = false
+                        },
                         onSelectLgInput = { input ->
+                            pendingOpenLgInputs = false
                             showLgInputDialogFlow.value = false
                             lgClient.switchInput(input.id)
                             Toast.makeText(this, "Switching LG to ${input.label}", Toast.LENGTH_SHORT).show()
@@ -323,6 +342,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+        if (!showSettingsFlow.value && !lgClient.isConnected()) {
+            connectActiveTv()
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         registerWifiWatcher()
@@ -330,6 +358,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        WidgetRemoteService.stopIfRunning(this)
+        targetFlow.value = loadLastTarget()
         refreshGatewayStatus()
         if (!showSettingsFlow.value && !tclClient.awaitingPin.value) {
             val now = System.currentTimeMillis()
@@ -374,6 +404,24 @@ class MainActivity : ComponentActivity() {
             return true
         }
         return super.onKeyUp(keyCode, event)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_LG_INPUTS, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_LG_INPUTS)
+            targetFlow.value = TvTarget.LG
+            saveLastTarget(TvTarget.LG)
+            showSettingsFlow.value = false
+            lgInputsFlow.value = emptyList()
+            lgInputsLoadingFlow.value = true
+            showLgInputDialogFlow.value = true
+            if (lgClient.isConnected()) {
+                pendingOpenLgInputs = false
+                lgClient.fetchExternalInputs()
+            } else {
+                pendingOpenLgInputs = true
+            }
+        }
     }
 
     private fun registerWifiWatcher() {
@@ -711,5 +759,10 @@ class MainActivity : ComponentActivity() {
 
     private fun saveLastTarget(target: TvTarget) {
         prefs().edit().putString("last_target", target.name).apply()
+        TvRemoteWidgetProvider.refreshAll(this)
+    }
+
+    companion object {
+        const val EXTRA_OPEN_LG_INPUTS = "open_lg_inputs"
     }
 }
