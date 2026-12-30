@@ -117,12 +117,13 @@ class TvRemoteWidgetProvider : AppWidgetProvider() {
                 openAppIntent(context, openLgInputs = false, requestCode = 203)
             )
 
-            // D-Pad
+            // D-Pad + Power
             views.setOnClickPendingIntent(R.id.btn_up, commandIntent(context, WidgetRemoteService.CMD_UP, 101))
             views.setOnClickPendingIntent(R.id.btn_down, commandIntent(context, WidgetRemoteService.CMD_DOWN, 102))
             views.setOnClickPendingIntent(R.id.btn_left, commandIntent(context, WidgetRemoteService.CMD_LEFT, 103))
             views.setOnClickPendingIntent(R.id.btn_right, commandIntent(context, WidgetRemoteService.CMD_RIGHT, 104))
             views.setOnClickPendingIntent(R.id.btn_ok, commandIntent(context, WidgetRemoteService.CMD_OK, 105))
+            views.setOnClickPendingIntent(R.id.btn_power, commandIntent(context, WidgetRemoteService.CMD_POWER, 112))
 
             // Navigation row (LG Input opens the live HDMI picker in the app; TCL sends KEY_INPUT directly)
             views.setOnClickPendingIntent(R.id.btn_back, commandIntent(context, WidgetRemoteService.CMD_BACK, 106))
@@ -133,7 +134,7 @@ class TvRemoteWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.btn_home, commandIntent(context, WidgetRemoteService.CMD_HOME, 108))
 
-            // Volume row (Option A)
+            // Volume row
             views.setOnClickPendingIntent(R.id.btn_vol_down, commandIntent(context, WidgetRemoteService.CMD_VOL_DOWN, 109))
             views.setOnClickPendingIntent(R.id.btn_mute, commandIntent(context, WidgetRemoteService.CMD_MUTE, 110))
             views.setOnClickPendingIntent(R.id.btn_vol_up, commandIntent(context, WidgetRemoteService.CMD_VOL_UP, 111))
