@@ -40,6 +40,15 @@ class LgWebOsClient(
     private var pointerRequestId: String? = null
     private var currentKey: String = ""
 
+    @Volatile private var isRegistered = false
+    @Volatile private var pointerReady = false
+    @Volatile private var pendingMainAction: (() -> Unit)? = null
+    @Volatile private var pendingMainActionAt: Long = 0L
+    @Volatile private var pendingPointerButton: String? = null
+    @Volatile private var pendingPointerButtonAt: Long = 0L
+
+    fun isConnected(): Boolean = isRegistered && mainSocket != null
+
     fun connect(
         ip: String,
         savedClientKey: String,
@@ -71,17 +80,25 @@ class LgWebOsClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (webSocket !== mainSocket) return
+                isRegistered = false
+                pointerReady = false
                 _status.value = "LG error: ${t.message ?: "connection failed"}"
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (webSocket !== mainSocket) return
+                isRegistered = false
+                pointerReady = false
                 _status.value = "Disconnected"
             }
         })
     }
 
     fun disconnect() {
+        isRegistered = false
+        pointerReady = false
+        pendingMainAction = null
+        pendingPointerButton = null
         pointerSocket?.close(1000, "Closing")
         pointerSocket = null
         val old = mainSocket
@@ -135,6 +152,15 @@ class LgWebOsClient(
         return id
     }
 
+    private fun sendOrQueueMain(action: () -> Unit) {
+        if (isRegistered && mainSocket != null) {
+            action()
+        } else {
+            pendingMainAction = action
+            pendingMainActionAt = System.currentTimeMillis()
+        }
+    }
+
     private fun handleMessage(text: String) {
         val json = JSONObject(text)
         val type = json.optString("type")
@@ -148,7 +174,16 @@ class LgWebOsClient(
                     currentKey = key
                     onClientKeyReceived(key)
                 }
+                isRegistered = true
                 _status.value = "LG Connected"
+
+                val queued = pendingMainAction
+                val age = System.currentTimeMillis() - pendingMainActionAt
+                pendingMainAction = null
+                if (queued != null && age <= 6000L) {
+                    queued()
+                }
+
                 pointerRequestId = sendRequest("ssap://com.webos.service.networkinput/getPointerInputSocket")
             }
 
@@ -193,36 +228,66 @@ class LgWebOsClient(
     }
 
     private fun openPointerSocket(url: String) {
+        pointerReady = false
         pointerSocket?.close(1000, "Reconnect")
         val req = Request.Builder().url(url).build()
-        pointerSocket = client.newWebSocket(req, object : WebSocketListener() {})
+        pointerSocket = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== pointerSocket) return
+                pointerReady = true
+                val queuedBtn = pendingPointerButton
+                val age = System.currentTimeMillis() - pendingPointerButtonAt
+                pendingPointerButton = null
+                if (queuedBtn != null && age <= 6000L) {
+                    webSocket.send("type:button\nname:$queuedBtn\n\n")
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket === pointerSocket) pointerReady = false
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket === pointerSocket) pointerReady = false
+            }
+        })
     }
 
     fun sendButton(name: String) {
-        pointerSocket?.send("type:button\nname:$name\n\n")
+        val ps = pointerSocket
+        if (pointerReady && ps != null) {
+            ps.send("type:button\nname:$name\n\n")
+        } else {
+            pendingPointerButton = name
+            pendingPointerButtonAt = System.currentTimeMillis()
+        }
     }
 
-    fun volumeUp() { sendRequest("ssap://audio/volumeUp") }
-    fun volumeDown() { sendRequest("ssap://audio/volumeDown") }
+    fun volumeUp() { sendOrQueueMain { sendRequest("ssap://audio/volumeUp") } }
+    fun volumeDown() { sendOrQueueMain { sendRequest("ssap://audio/volumeDown") } }
     fun mute() { sendButton("MUTE") }
     fun captions() { sendButton("CC") }
-    fun powerOff() { sendRequest("ssap://system/turnOff") }
+    fun powerOff() { sendOrQueueMain { sendRequest("ssap://system/turnOff") } }
 
-    fun mediaPlay() { sendRequest("ssap://media.controls/play") }
-    fun mediaPause() { sendRequest("ssap://media.controls/pause") }
-    fun mediaRewind() { sendRequest("ssap://media.controls/rewind") }
-    fun mediaFastForward() { sendRequest("ssap://media.controls/fastForward") }
+    fun mediaPlay() { sendOrQueueMain { sendRequest("ssap://media.controls/play") } }
+    fun mediaPause() { sendOrQueueMain { sendRequest("ssap://media.controls/pause") } }
+    fun mediaRewind() { sendOrQueueMain { sendRequest("ssap://media.controls/rewind") } }
+    fun mediaFastForward() { sendOrQueueMain { sendRequest("ssap://media.controls/fastForward") } }
 
     fun launchApp(appId: String) {
-        sendRequest("ssap://com.webos.applicationManager/launch", JSONObject().put("id", appId))
+        sendOrQueueMain {
+            sendRequest("ssap://com.webos.applicationManager/launch", JSONObject().put("id", appId))
+        }
     }
 
     fun insertText(text: String) {
-        sendRequest("ssap://com.webos.service.ime/insertText", JSONObject().put("text", text).put("replace", 0))
+        sendOrQueueMain {
+            sendRequest("ssap://com.webos.service.ime/insertText", JSONObject().put("text", text).put("replace", 0))
+        }
     }
 
     fun sendEnterKey() {
-        sendRequest("ssap://com.webos.service.ime/sendEnterKey")
+        sendOrQueueMain { sendRequest("ssap://com.webos.service.ime/sendEnterKey") }
     }
 
     fun scanInstalledApps() {
