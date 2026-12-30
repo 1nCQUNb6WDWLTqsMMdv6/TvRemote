@@ -766,6 +766,7 @@ class AndroidTvClient(
         const val KEY_PLAY = 126
         const val KEY_PAUSE = 127
         const val KEY_MUTE = 164
+        const val KEY_CAPTIONS = 175
         const val KEY_INPUT = 178
     }
 }
