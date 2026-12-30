@@ -312,7 +312,11 @@ class MainActivity : ComponentActivity() {
                                 tclClient.sendText(text)
                             }
                         },
-                        onLaunchApp = { shortcut -> launchAppOnActiveTv(shortcut) }
+                        onLaunchApp = { shortcut -> launchAppOnActiveTv(shortcut) },
+                        onCaptions = {
+                            if (target == TvTarget.LG) lgClient.captions()
+                            else tclClient.sendKey(AndroidTvClient.KEY_CAPTIONS)
+                        }
                     )
                 }
             }
