@@ -205,6 +205,7 @@ class LgWebOsClient(
     fun volumeUp() { sendRequest("ssap://audio/volumeUp") }
     fun volumeDown() { sendRequest("ssap://audio/volumeDown") }
     fun mute() { sendButton("MUTE") }
+    fun captions() { sendButton("CC") }
     fun powerOff() { sendRequest("ssap://system/turnOff") }
 
     fun mediaPlay() { sendRequest("ssap://media.controls/play") }
