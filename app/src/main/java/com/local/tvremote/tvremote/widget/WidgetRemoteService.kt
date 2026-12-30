@@ -211,6 +211,7 @@ class WidgetRemoteService : Service() {
                 CMD_VOL_UP -> lg.volumeUp()
                 CMD_VOL_DOWN -> lg.volumeDown()
                 CMD_MUTE -> lg.mute()
+                CMD_POWER -> lg.powerOff()
             }
         } else {
             val standardIp = (p.getString("tcl_ip", "") ?: "").trim()
@@ -250,6 +251,7 @@ class WidgetRemoteService : Service() {
                 CMD_VOL_UP -> AndroidTvClient.KEY_VOL_UP
                 CMD_VOL_DOWN -> AndroidTvClient.KEY_VOL_DOWN
                 CMD_MUTE -> AndroidTvClient.KEY_MUTE
+                CMD_POWER -> AndroidTvClient.KEY_POWER
                 else -> return
             }
             tcl.sendKey(keyCode)
@@ -280,6 +282,7 @@ class WidgetRemoteService : Service() {
         const val CMD_VOL_UP = "VOL_UP"
         const val CMD_VOL_DOWN = "VOL_DOWN"
         const val CMD_MUTE = "MUTE"
+        const val CMD_POWER = "POWER"
 
         @Volatile
         var isRunning: Boolean = false
