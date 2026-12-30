@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsInputHdmi
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -121,7 +122,8 @@ fun RemoteScreen(
     onPause: () -> Unit,
     onFastForward: () -> Unit,
     onSendText: (String) -> Unit,
-    onLaunchApp: (AppShortcut) -> Unit
+    onLaunchApp: (AppShortcut) -> Unit,
+    onCaptions: () -> Unit = {}
 ) {
     val view = LocalView.current
     LaunchedEffect(Unit) {
@@ -336,7 +338,7 @@ fun RemoteScreen(
             onConfirmTclRestarted = onConfirmTclRestarted
         )
 
-        // D-Pad + Back / Input / Home
+        // D-Pad + Subtitles + Back / Input / Home
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = Color(0xFF101013),
@@ -374,7 +376,35 @@ fun RemoteScreen(
                     DpadKey(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Right") { tap(onRight) }
                 }
 
-                DpadKey(Icons.Rounded.KeyboardArrowDown, "Down") { tap(onDown) }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    DpadKey(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        description = "Down",
+                        modifier = Modifier.align(Alignment.Center)
+                    ) { tap(onDown) }
+
+                    Button(
+                        onClick = { tap(onCaptions) },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(width = 76.dp, height = 56.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF1B1B20),
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Rounded.Subtitles,
+                                contentDescription = "Subtitles",
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text("Sub", fontSize = 11.sp, color = Color(0xFFA1A1AA))
+                        }
+                    }
+                }
 
                 Spacer(Modifier.height(4.dp))
 
@@ -622,11 +652,12 @@ private fun TvTogglePill(
 private fun DpadKey(
     icon: ImageVector,
     description: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Button(
         onClick = onClick,
-        modifier = Modifier.size(width = 92.dp, height = 72.dp),
+        modifier = modifier.size(width = 92.dp, height = 72.dp),
         shape = RoundedCornerShape(16.dp),
         contentPadding = PaddingValues(0.dp),
         colors = ButtonDefaults.buttonColors(
