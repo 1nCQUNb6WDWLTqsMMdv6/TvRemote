@@ -67,7 +67,7 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- D-Pad Row 1: Up -->
+    <!-- D-Pad Row 1: Up | Power -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -94,10 +94,20 @@
             android:textColor="#FFFFFF"
             android:textSize="20sp" />
 
-        <FrameLayout
+        <TextView
+            android:id="@+id/btn_power"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_weight="1" />
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_btn_bg"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="Power"
+            android:textColor="#FCA5A5"
+            android:textSize="12sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
     <!-- D-Pad Row 2: Left | OK | Right -->
@@ -238,7 +248,7 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Volume Row (Option A): Vol - | Mute | Vol + -->
+    <!-- Volume Row: Vol - | Mute | Vol + -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="40dp"
